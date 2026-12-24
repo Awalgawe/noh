@@ -115,6 +115,33 @@ impl Fixture {
         let parts: Vec<f64> = time.split(':').map(|p| p.parse().unwrap()).collect();
         parts[0] * 3600.0 + parts[1] * 60.0 + parts[2]
     }
+    /// The H.264 level the file's sequence header declares (40 for 4.0).
+    #[allow(dead_code)] // not every test file reads it
+    pub fn h264_level(&self, path: &Path) -> u32 {
+        let out = self.ff(args![
+            "-v",
+            "info",
+            "-i",
+            path,
+            "-map",
+            "0:v:0",
+            "-c",
+            "copy",
+            "-bsf:v",
+            "trace_headers",
+            "-frames:v",
+            "1",
+            "-f",
+            "null",
+            "-"
+        ]);
+        text(&out.stderr)
+            .lines()
+            .find(|line| line.contains("level_idc"))
+            .and_then(|line| line.rsplit_once(" = "))
+            .map(|(_, value)| value.trim().parse().unwrap())
+            .expect("The output must contain an H.264 sequence header")
+    }
     pub fn gray(&self, path: &Path) -> Vec<u8> {
         let mut flags = args![];
         // This demuxer option applies to MP4, not Matroska.

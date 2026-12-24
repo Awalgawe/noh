@@ -390,6 +390,7 @@ pub(crate) fn execute(
                             sound: media.audio_codec.is_some(),
                         }),
                     encode: encode_args(request.preview, copy_audio, encoder),
+                    peak_fps: media.peak_fps,
                     deadline: timeout,
                     end: Some(range.map_or(media.video_end, |(a, b)| b - a)),
                     band,

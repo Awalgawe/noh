@@ -251,6 +251,30 @@ fn framehash_packet(line: &str) -> Result<(usize, PacketTimes)> {
     ))
 }
 
+/// The highest picture rate held over a quarter of a second, long enough for
+/// timestamps rounded to the millisecond not to pass for a faster rate. Within
+/// 1 % of the average, that rounding is all there is: the average is the rate.
+fn peak_rate(mut times: Vec<i64>, time_base: f64, average: f64) -> f64 {
+    times.sort_unstable();
+    let mut peak = average;
+    let mut last = 0;
+    for (first, &start) in times.iter().enumerate() {
+        let span = |at: usize| (times[at] as f64 - start as f64) * time_base;
+        while last < times.len() && span(last) < 0.25 {
+            last += 1;
+        }
+        if last == times.len() {
+            break;
+        }
+        peak = peak.max((last - first) as f64 / span(last));
+    }
+    if peak <= average * 1.01 {
+        average
+    } else {
+        peak
+    }
+}
+
 #[cfg(test)]
 fn packet_times(line: &str) -> Result<PacketTimes> {
     framehash_packet(line).map(|(_, packet)| packet)
@@ -259,6 +283,9 @@ fn packet_times(line: &str) -> Result<PacketTimes> {
 #[derive(Clone, Debug)]
 pub(crate) struct TimedMediaInfo {
     pub video: MediaInfo,
+    /// The rate of the fastest quarter of a second: above `video.fps`, the
+    /// average, when the rate varies.
+    pub peak_fps: f64,
     /// First presented video PTS in the inspection's chosen time origin.
     pub video_start: f64,
     /// Greatest known video packet end. A zero final packet duration is not guessed.
@@ -341,7 +368,7 @@ fn header_audio_streams(log: &str) -> usize {
     count
 }
 
-/// Exact duration from video packets; the frame list is never stored.
+/// Exact duration from video packets; of the frames, only their times are kept.
 pub(crate) fn inspect(ffmpeg: &Path, path: &Path) -> Result<MediaInfo> {
     Ok(inspect_streams(ffmpeg, path, false, false)?.video)
 }
@@ -398,6 +425,7 @@ fn inspect_streams_inner(
     let mut pixel_aspect = 1.0;
     let mut streams = std::collections::HashMap::<usize, StreamTiming>::new();
     let (mut first, mut end, mut frames) = (f64::INFINITY, f64::NEG_INFINITY, 0u64);
+    let mut times = Vec::new();
     let mut read_line = |line: &str| {
         if let Some(value) = line.strip_prefix("#dimensions 0: ") {
             let (w, h) = value.split_once('x').ok_or("Invalid dimensions")?;
@@ -454,6 +482,7 @@ fn inspect_streams_inner(
                 first = first.min(packet.pts as f64);
                 end = end.max(packet.end as f64);
                 frames += 1;
+                times.push(packet.pts);
             }
             Some("audio") => {}
             _ => return Err("Framehash packet has no known media type".into()),
@@ -541,8 +570,10 @@ fn inspect_streams_inner(
     {
         return Err("Invalid media presentation timestamps".into());
     }
+    let peak_fps = peak_rate(times, video_time_base, info.fps);
     Ok(TimedMediaInfo {
         video: info,
+        peak_fps,
         video_start,
         video_end,
         audio_start,
@@ -557,6 +588,26 @@ fn inspect_streams_inner(
 #[cfg(test)]
 mod timed_tests {
     use super::*;
+
+    #[test]
+    fn the_peak_rate_is_the_fastest_part_and_ignores_rounded_timestamps() {
+        // 60 fps for one second, then 10 fps, in decode order.
+        let mut times: Vec<i64> = (0..60).map(|i| i * 200).collect();
+        times.extend((0..90).map(|i| 12_000 + i * 1_200));
+        times.swap(3, 5);
+        let peak = peak_rate(times, 1.0 / 12_000.0, 15.0);
+        assert!((peak - 60.0).abs() < 1e-6, "{peak}");
+        // A constant 30000/1001 rounded to the millisecond stays the average.
+        let average = 30_000.0 / 1_001.0;
+        let rounded = (0..300)
+            .map(|i| (f64::from(i) * 1_000.0 / average).round() as i64)
+            .collect();
+        assert_eq!(peak_rate(rounded, 0.001, average), average);
+        // Too short to measure, or equal times: the average.
+        assert_eq!(peak_rate(vec![0, 1], 0.001, 25.0), 25.0);
+        assert_eq!(peak_rate(vec![0; 9], 0.001, 25.0), 25.0);
+        assert_eq!(peak_rate(Vec::new(), 0.001, 25.0), 25.0);
+    }
 
     #[test]
     fn framehash_bounds_preserve_signed_demux_origin_and_unknown_final_duration() {
