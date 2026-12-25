@@ -117,6 +117,87 @@ fn shades(f: &Fixture, path: &Path) -> Vec<u8> {
     .stdout
 }
 
+/// The frames drawn by the engine reach the encoder without a picture rate.
+/// FFmpeg guesses it from the first ones, but not at 1080p, where too few fit
+/// in what it probes: x264 must not take their time base for it and declare
+/// level 6.2, which hardware decoders may refuse.
+#[test]
+fn a_captioned_short_declares_the_h264_level_of_its_picture_rate() {
+    let f = Fixture::new();
+    for (index, rate) in ["24", "30000/1001"].into_iter().enumerate() {
+        let source = f.path(&format!("source-{index}.mp4"));
+        f.ff(args![
+            "-f",
+            "lavfi",
+            "-i",
+            format!("testsrc2=s=320x180:r={rate}:d=1"),
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            &source
+        ]);
+        std::fs::write(
+            f.path("reviewed.srt"),
+            "1\n00:00:00,100 --> 00:00:00,800\nPicture rate\n\n",
+        )
+        .unwrap();
+        for preview in [false, true] {
+            let mut req = request(
+                &f,
+                &source,
+                &format!("short-{index}-{preview}.mp4"),
+                0,
+                1000,
+            );
+            req.preview = preview;
+            req.captions = Some(noh::shorts::ShortCaptions {
+                subtitles: f.path("reviewed.srt"),
+                style: noh::captions::CaptionStyle::default(),
+            });
+            success(&run(&f, &req));
+            let level = f.h264_level(&req.output);
+            assert!(level <= 40, "{rate} fps, preview={preview}: level {level}");
+        }
+    }
+}
+
+/// A rate that varies: x264 needs the fastest part's, not the average's, or the
+/// level is too low for the pictures (1080p at 60 fps takes 4.2, at 23 fps 4.0).
+#[test]
+fn a_short_of_a_fast_part_declares_the_level_of_that_part() {
+    let f = Fixture::new();
+    let source = f.path("source.mp4");
+    f.ff(args![
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=s=320x180:r=60:d=4,select='lt(t,1)+not(mod(n,6))'",
+        "-fps_mode",
+        "vfr",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-pix_fmt",
+        "yuv420p",
+        &source
+    ]);
+    std::fs::write(
+        f.path("reviewed.srt"),
+        "1\n00:00:00,100 --> 00:00:00,800\nPicture rate\n\n",
+    )
+    .unwrap();
+    let mut req = request(&f, &source, "short.mp4", 0, 1000);
+    req.preview = false;
+    req.captions = Some(noh::shorts::ShortCaptions {
+        subtitles: f.path("reviewed.srt"),
+        style: noh::captions::CaptionStyle::default(),
+    });
+    success(&run(&f, &req));
+    assert_eq!(f.h264_level(&req.output), 42);
+}
+
 #[test]
 fn between_keyframe_cut_keeps_selected_b_frame_pictures_and_final_duration() {
     let f = Fixture::new();

@@ -336,6 +336,75 @@ fn platform_presets_keep_rendered_multiline_ink_inside_guides_at_both_sizes() {
         }
     }
 }
+/// The frames drawn by the engine reach the encoder without a picture rate.
+/// FFmpeg guesses it from the first ones, but not at 1080p, where too few fit
+/// in what it probes: x264 must not take their time base for it and declare
+/// level 6.2, which hardware decoders may refuse.
+#[test]
+fn a_burn_declares_the_h264_level_of_its_picture_rate() {
+    let f = Fixture::new();
+    for (index, rate) in ["24", "30000/1001"].into_iter().enumerate() {
+        let source = f.path(&format!("source-{index}.mp4"));
+        f.ff(args![
+            "-f",
+            "lavfi",
+            "-i",
+            format!("testsrc2=s=1920x1080:r={rate}:d=1"),
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            &source
+        ]);
+        std::fs::write(
+            f.path("reviewed.srt"),
+            "1\n00:00:00,100 --> 00:00:00,800\nPicture rate\n\n",
+        )
+        .unwrap();
+        for preview in [false, true] {
+            let mut req = request(&f);
+            req.source = source.clone();
+            req.output = f.path(&format!("captioned-{index}-{preview}.mp4"));
+            req.preview = preview;
+            success(&burn(&f, &req));
+            let level = f.h264_level(&req.output);
+            assert!(level <= 40, "{rate} fps, preview={preview}: level {level}");
+        }
+    }
+}
+
+/// A rate that varies: x264 needs the fastest part's, not the average's, or the
+/// level is too low for the pictures (1080p at 60 fps takes 4.2, at 23 fps 4.0).
+#[test]
+fn a_variable_rate_burn_declares_the_level_of_its_fastest_part() {
+    let f = Fixture::new();
+    let source = f.path("source.mp4");
+    f.ff(args![
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=s=1920x1080:r=60:d=4,select='lt(t,1)+not(mod(n,6))'",
+        "-fps_mode",
+        "vfr",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-pix_fmt",
+        "yuv420p",
+        &source
+    ]);
+    std::fs::write(
+        f.path("reviewed.srt"),
+        "1\n00:00:00,100 --> 00:00:00,800\nPicture rate\n\n",
+    )
+    .unwrap();
+    let mut req = request(&f);
+    req.source = source;
+    success(&burn(&f, &req));
+    assert_eq!(f.h264_level(&req.output), 42);
+}
+
 #[test]
 fn delayed_video_keeps_presentation_times_and_original_aac_packets() {
     let f = Fixture::new();

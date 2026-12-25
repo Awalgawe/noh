@@ -78,6 +78,19 @@ impl VideoEncoder {
     }
 }
 
+/// The picture rate given to x264 when it is known. The caption engine's frames
+/// reach FFmpeg #2 with exact times but no rate, and FFmpeg's guess fails on
+/// frames too large for its probe (1080p): x264 would take the time base's
+/// frequency for the rate (level 6.2 and hardware decode artifacts). It sets the
+/// declared level; the frames keep their times.
+pub(crate) fn x264_rate(fps: f64) -> Vec<String> {
+    let thousandths = (fps * 1000.0).round();
+    if !(1.0..=f64::from(u32::MAX)).contains(&thousandths) {
+        return Vec::new();
+    }
+    vec!["-x264-params".into(), format!("fps={thousandths}/1000")]
+}
+
 /// The caption burn's NVENC settings: the picture of its own x264 encode for
 /// about the same size. Measured 2026-11-10 against the source on a 30 s 1080p
 /// clip: x264 (crf 16) SSIM 0.99896, XPSNR 51.6 dB, 30.8 MB, 12.1 s; these

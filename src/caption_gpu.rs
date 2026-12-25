@@ -48,6 +48,9 @@ pub(crate) struct Job {
     pub source_size: Option<(u32, u32)>,
     /// FFmpeg #2's encoder, audio and bitstream arguments, before `-progress`.
     pub encode: Vec<String>,
+    /// The source's fastest picture rate (`TimedMediaInfo::peak_fps`), for x264:
+    /// the raw pipe declares none.
+    pub peak_fps: f64,
     pub deadline: Duration,
     /// The video's known end on FFmpeg #1's clock (the last frame's duration).
     pub end: Option<f64>,
@@ -145,8 +148,11 @@ impl Job {
         }
         cmd.args(&self.limit)
             .args(["-fps_mode", "passthrough", "-enc_time_base:v", time_base])
-            .args(&self.encode)
-            .args(["-progress", "pipe:1", "export.mp4"]);
+            .args(&self.encode);
+        if self.encode.iter().any(|arg| arg == "libx264") {
+            cmd.args(crate::encoder::x264_rate(self.peak_fps));
+        }
+        cmd.args(["-progress", "pipe:1", "export.mp4"]);
         cmd
     }
 }
@@ -459,6 +465,7 @@ pub(crate) fn job_for_test(input: &[&str], finish: Option<&str>) -> Job {
         style: CaptionStyle::default(),
         effect: None,
         encode: vec!["-c:v".into(), "libx264".into()],
+        peak_fps: 25.0,
         deadline: Duration::from_secs(60),
         end: None,
     }
@@ -544,7 +551,7 @@ mod tests {
         );
         assert_eq!(two.matches("-filter:v").count(), 1, "one chain: {two}");
         assert!(two.contains("-filter:v setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv,scale=360:640 -t 1.640"), "{two}");
-        assert!(two.contains("-fps_mode passthrough -enc_time_base:v 1/12800 -c:v libx264 -progress pipe:1 export.mp4"), "{two}");
+        assert!(two.contains("-fps_mode passthrough -enc_time_base:v 1/12800 -c:v libx264 -x264-params fps=25000/1000 -progress pipe:1 export.mp4"), "{two}");
         let late = args(&job.second("1/12800", 0.067)).join(" ");
         assert!(
             late.contains("-itsoffset 0.067000 -f matroska -i pipe:0"),
@@ -558,5 +565,13 @@ mod tests {
             two.contains("-i pipe:0 -i in.mp4 -map 0:v -map 1:a:0? -fps_mode passthrough"),
             "{two}"
         );
+        // Only x264 takes the rate, and only a known one.
+        burn.peak_fps = f64::NAN;
+        let two = args(&burn.second("1/90000", 0.0)).join(" ");
+        assert!(!two.contains("-x264-params"), "{two}");
+        burn.peak_fps = 25.0;
+        burn.encode = vec!["-c:v".into(), "h264_nvenc".into()];
+        let two = args(&burn.second("1/90000", 0.0)).join(" ");
+        assert!(!two.contains("-x264-params"), "{two}");
     }
 }

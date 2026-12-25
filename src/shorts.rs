@@ -342,6 +342,7 @@ pub(crate) fn execute(
             style,
             effect: request.effect.clone(),
             encode: encode_args(request.preview, &span_text),
+            peak_fps: media.peak_fps,
             deadline: timeout,
             // The seek puts the source's playback time `start` at zero.
             end: Some((media.video_end - start).min(span)),
